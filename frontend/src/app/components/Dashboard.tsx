@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router";
 import { Header } from "./Header";
 import { DocumentList } from "./DocumentList";
 import { Button } from "./ui/button";
 import { Plus } from "lucide-react";
+import { listDocuments, createDocument } from "../lib/api";
 
 interface Document {
   id: string;
@@ -10,59 +12,44 @@ interface Document {
   lastModified: Date;
 }
 
-export function Dashboard({ 
-  onLogout, 
-  onOpenDocument 
-}: { 
-  onLogout: () => void;
-  onOpenDocument: (documentId: string) => void;
-}) {
-  const [documents, setDocuments] = useState<Document[]>([
-    {
-      id: "1",
-      title: "Product Roadmap 2026",
-      lastModified: new Date(2026, 3, 7, 14, 30),
-    },
-    {
-      id: "2",
-      title: "Marketing Strategy Q2",
-      lastModified: new Date(2026, 3, 6, 10, 15),
-    },
-    {
-      id: "3",
-      title: "Team Meeting Notes",
-      lastModified: new Date(2026, 3, 5, 16, 45),
-    },
-    {
-      id: "4",
-      title: "Design System Guidelines",
-      lastModified: new Date(2026, 3, 3, 9, 20),
-    },
-    {
-      id: "5",
-      title: "Q1 Performance Review",
-      lastModified: new Date(2026, 2, 28, 11, 0),
-    },
-  ]);
+export function Dashboard({ onLogout }: { onLogout: () => void }) {
+  const [documents, setDocuments] = useState<Document[]>([]);
+  const navigate = useNavigate();
 
-  const handleCreateDocument = () => {
-    const newDoc: Document = {
-      id: Date.now().toString(),
-      title: "Untitled Document",
-      lastModified: new Date(),
-    };
-    setDocuments([newDoc, ...documents]);
-    onOpenDocument(newDoc.id);
+  useEffect(() => {
+    listDocuments()
+      .then((docs) => {
+        setDocuments(
+          docs.map((d) => ({
+            id: d.id,
+            title: d.title,
+            lastModified: new Date(d.updatedAt),
+          })),
+        );
+      })
+      .catch((err) => {
+        console.error("Failed to load documents:", err);
+        setDocuments([]);
+      });
+  }, []);
+
+  const handleCreateDocument = async () => {
+    try {
+      const doc = await createDocument("Untitled Document");
+      navigate(`/documents/${doc.id}`);
+    } catch (err) {
+      console.error("Failed to create document:", err);
+    }
   };
 
   const handleDocumentClick = (doc: Document) => {
-    onOpenDocument(doc.id);
+    navigate(`/documents/${doc.id}`);
   };
 
   return (
     <div className="min-h-screen bg-white flex flex-col">
       <Header onLogout={onLogout} />
-      
+
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8">
         {/* Create Button */}
         <div className="flex justify-end mb-8">

@@ -5,15 +5,14 @@ import { Label } from "./ui/label";
 import { Button } from "./ui/button";
 import { FileText } from "lucide-react";
 
-export function LoginCard({ onLogin }: { onLogin: () => void }) {
+export function LoginCard({ onLogin }: { onLogin: (name: string) => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    // Handle sign in logic here
-    console.log("Sign in with:", { email, password });
-    onLogin();
+    const name = email.split("@")[0] || "User";
+    onLogin(name);
   };
 
   return (

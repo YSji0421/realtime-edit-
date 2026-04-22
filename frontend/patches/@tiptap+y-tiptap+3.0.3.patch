@@ -1,0 +1,21 @@
+diff --git a/node_modules/@tiptap/y-tiptap/dist/y-tiptap.js b/node_modules/@tiptap/y-tiptap/dist/y-tiptap.js
+index 1cddd60..8525c7e 100644
+--- a/node_modules/@tiptap/y-tiptap/dist/y-tiptap.js
++++ b/node_modules/@tiptap/y-tiptap/dist/y-tiptap.js
+@@ -646,6 +646,16 @@ class ProsemirrorBinding {
+    */
+   _typeChanged (events, transaction) {
+     if (this.prosemirrorView == null) return
++    // Defer rerender while the user is in IME composition (e.g. Korean/Japanese)
++    // to avoid intermediate syllables being committed before the final one.
++    if (this.prosemirrorView.composing) {
++      const flush = () => {
++        this.prosemirrorView?.dom.removeEventListener('compositionend', flush);
++        if (this.prosemirrorView != null) this._forceRerender();
++      };
++      this.prosemirrorView.dom.addEventListener('compositionend', flush, { once: true });
++      return
++    }
+     const syncState = ySyncPluginKey.getState(this.prosemirrorView.state);
+     if (
+       events.length === 0 || syncState.snapshot != null ||

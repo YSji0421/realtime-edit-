@@ -1,9 +1,15 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import Collaboration from "@tiptap/extension-collaboration";
+import CollaborationCaret from "@tiptap/extension-collaboration-caret";
+import * as Y from "yjs";
+import { WebsocketProvider } from "y-websocket";
 import { Button } from "./ui/button";
 import { ArrowLeft, Share2, Bold, Italic, List, Code } from "lucide-react";
 import { Separator } from "./ui/separator";
+import type { SessionUser } from "../App";
+import { getDocument, updateDocument } from "../lib/api";
 
 // ProseMirror 기본 포커스 아웃라인을 제거하고
 // 기존 textarea와 동일한 외형(폰트, 줄간격)을 유지하는 전역 스타일
@@ -30,62 +36,92 @@ const proseMirrorStyle = `
     font-family: monospace;
     font-size: 0.875rem;
   }
+  /* 협업 커서 (CollaborationCaret) — 색은 user.color에서 inline 주입 */
+  .collaboration-carets__caret {
+    border-left: 1px solid;
+    border-right: 1px solid;
+    border-color: inherit;
+    margin-left: -1px;
+    margin-right: -1px;
+    pointer-events: none;
+    position: relative;
+    word-break: normal;
+  }
+  .collaboration-carets__label {
+    border-radius: 3px 3px 3px 0;
+    color: #fff;
+    font-family: system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    left: -1px;
+    line-height: normal;
+    padding: 0.1rem 0.3rem;
+    position: absolute;
+    top: -1.4em;
+    user-select: none;
+    white-space: nowrap;
+  }
 `;
-
-interface Collaborator {
-  id: string;
-  name: string;
-  color: string;
-  // Tiptap ProseMirror 문서 내 character position (0-based)
-  position: number;
-}
 
 interface DocumentEditorProps {
   documentId: string;
   onBack: () => void;
+  user: SessionUser;
 }
 
-export function DocumentEditor({ documentId, onBack }: DocumentEditorProps) {
-  const [title, setTitle] = useState("Product Roadmap 2026");
+export function DocumentEditor({ documentId, onBack, user }: DocumentEditorProps) {
+  const [title, setTitle] = useState("");
+  const titleDirty = useRef(false);
 
-  // 초기 콘텐츠는 HTML로 변환하여 Tiptap에 주입
-  const initialHTML = `<p>Welcome to DocFlow</p>
-<p>This is a collaborative document editor where multiple team members can work together in real-time. You'll notice other users' cursors moving around the document as they type and edit.</p>
-<p><strong>Key Features:</strong></p>
-<ul>
-  <li>Real-time collaboration with multiple users</li>
-  <li>Simple formatting tools for better content structure</li>
-  <li>Distraction-free writing environment</li>
-  <li>Auto-save functionality to never lose your work</li>
-</ul>
-<p><strong>Getting Started</strong></p>
-<p>Start typing anywhere in this document to see your changes. Use the toolbar above to format your text with bold, italic, lists, and code blocks. Share this document with your team using the Share button in the top right corner.</p>
-<p>The cursor indicators show where other team members are currently editing. This helps prevent conflicts and makes collaboration seamless.</p>`;
+  useEffect(() => {
+    titleDirty.current = false;
+    getDocument(documentId)
+      .then((doc) => {
+        titleDirty.current = false;
+        setTitle(doc.title);
+      })
+      .catch((err) => console.error("Failed to load doc meta:", err));
+  }, [documentId]);
 
-  const [collaborators] = useState<Collaborator[]>([
-    { id: "1", name: "Alice", color: "#3B82F6", position: 145 },
-    { id: "2", name: "Bob", color: "#10B981", position: 312 },
-  ]);
+  useEffect(() => {
+    if (!titleDirty.current) return;
+    const handle = setTimeout(() => {
+      updateDocument(documentId, { title }).catch((err) =>
+        console.error("Failed to update title:", err),
+      );
+    }, 500);
+    return () => clearTimeout(handle);
+  }, [title, documentId]);
 
-  // Tiptap 에디터 인스턴스 초기화
-  // onUpdate: 내용이 바뀔 때마다 외부로 HTML을 노출할 수 있는 콜백 지점
-  const editor = useEditor({
-    extensions: [StarterKit],
-    content: initialHTML,
-    editorProps: {
-      // ProseMirror DOM 요소에 직접 클래스 주입 (outline 제거 등은 위 <style> 태그로 처리)
-      attributes: {
-        class: "ProseMirror",
+  const ydoc = useMemo(() => new Y.Doc(), [documentId]);
+  const provider = useMemo(
+    () => new WebsocketProvider(import.meta.env.VITE_WS_URL, documentId, ydoc),
+    [documentId, ydoc],
+  );
+
+  useEffect(() => {
+    return () => {
+      provider.destroy();
+      ydoc.destroy();
+    };
+  }, [provider, ydoc]);
+
+  const editor = useEditor(
+    {
+      extensions: [
+        StarterKit.configure({ history: false }),
+        Collaboration.configure({ document: ydoc }),
+        CollaborationCaret.configure({ provider, user }),
+      ],
+      editorProps: {
+        attributes: {
+          class: "ProseMirror",
+        },
       },
     },
-    onUpdate: ({ editor }) => {
-      // 추후 실시간 동기화(WebSocket 등) 연결 시 이 값을 전송
-      const html = editor.getHTML();
-      console.debug("[DocumentEditor] content updated:", html.slice(0, 80));
-    },
-  });
+    [ydoc, provider],
+  );
 
-  // 에디터가 언마운트될 때 자동 destroy (메모리 누수 방지)
   useEffect(() => {
     return () => {
       editor?.destroy();
@@ -113,7 +149,10 @@ export function DocumentEditor({ documentId, onBack }: DocumentEditorProps) {
             <input
               type="text"
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                titleDirty.current = true;
+                setTitle(e.target.value);
+              }}
               className="text-center font-medium text-base bg-transparent border-none outline-none focus:bg-accent/30 px-3 py-1 rounded transition-colors max-w-md"
               placeholder="Untitled Document"
             />
@@ -181,73 +220,15 @@ export function DocumentEditor({ documentId, onBack }: DocumentEditorProps) {
         {/* Document Canvas */}
         <main className="flex-1 flex justify-center py-12 px-6">
           <div className="w-full max-w-3xl">
-            {/*
-              relative 컨테이너: CollaboratorCursor는 absolute로 이 요소 기준 배치.
-              에디터(z-0)와 커서 레이어(z-10)를 스택으로 분리하여
-              커서 렌더링이 에디터 입력을 방해하지 않도록 pointer-events-none 적용.
-            */}
             <div
-              className="min-h-[800px] bg-white p-12 shadow-sm border rounded-lg relative"
+              className="min-h-[800px] bg-white p-12 shadow-sm border rounded-lg"
               style={{ lineHeight: "1.8" }}
             >
-              {/* Tiptap 에디터 (z-0) */}
-              <EditorContent editor={editor} className="relative z-0" />
-
-              {/* 협업 커서 레이어 (포인터 이벤트 차단, z-10) */}
-              <div className="absolute inset-0 pointer-events-none z-10">
-                {collaborators.map((collab) => (
-                  <CollaboratorCursor
-                    key={collab.id}
-                    name={collab.name}
-                    color={collab.color}
-                    position={collab.position}
-                  />
-                ))}
-              </div>
+              <EditorContent editor={editor} />
             </div>
           </div>
         </main>
       </div>
     </>
-  );
-}
-
-// ─── CollaboratorCursor ───────────────────────────────────────────────────────
-// 현재는 character position을 픽셀 좌표로 근사 변환하는 방식 유지.
-// 추후 editor.view.coordsAtPos(pos)를 사용하면 ProseMirror 내부 좌표로
-// 정확한 위치 계산이 가능합니다.
-interface CollaboratorCursorProps {
-  name: string;
-  color: string;
-  position: number;
-}
-
-function CollaboratorCursor({ name, color, position }: CollaboratorCursorProps) {
-  const lineHeight = 1.8 * 16; // 1.8em × 16px 기본 폰트
-  const avgCharsPerLine = 80;
-
-  const lineNumber = Math.floor(position / avgCharsPerLine);
-  const charInLine = position % avgCharsPerLine;
-
-  // 48px = 부모 p-12(3rem) 패딩 오프셋
-  const top = lineNumber * lineHeight + 48;
-  const left = charInLine * 8 + 48; // 글자당 약 8px
-
-  return (
-    <div
-      className="absolute pointer-events-none z-20 animate-pulse"
-      style={{ top: `${top}px`, left: `${left}px` }}
-    >
-      {/* 커서 막대 */}
-      <div className="w-0.5 h-5" style={{ backgroundColor: color }} />
-
-      {/* 이름 태그 */}
-      <div
-        className="absolute -top-7 left-0 px-2 py-0.5 rounded text-xs text-white whitespace-nowrap shadow-md font-sans"
-        style={{ backgroundColor: color }}
-      >
-        {name}
-      </div>
-    </div>
   );
 }
