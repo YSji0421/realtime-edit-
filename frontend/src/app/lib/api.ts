@@ -42,3 +42,50 @@ export function updateDocument(
     body: JSON.stringify(patch),
   });
 }
+
+export interface SnapshotMeta {
+  id: string;
+  documentId: string;
+  label: string | null;
+  triggeredBy: "manual" | "auto";
+  createdAt: string;
+}
+
+export function listSnapshots(documentId: string): Promise<SnapshotMeta[]> {
+  return request<SnapshotMeta[]>(`/api/documents/${documentId}/snapshots`);
+}
+
+export function createSnapshot(
+  documentId: string,
+  label?: string,
+): Promise<{ snapshotId: string }> {
+  return request<{ snapshotId: string }>(
+    `/api/documents/${documentId}/snapshots`,
+    {
+      method: "POST",
+      body: JSON.stringify({ label }),
+    },
+  );
+}
+
+export function deleteSnapshot(
+  documentId: string,
+  snapshotId: string,
+): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(
+    `/api/documents/${documentId}/snapshots/${snapshotId}`,
+    { method: "DELETE" },
+  );
+}
+
+// 복원용: 스냅샷의 Yjs 바이너리 state를 받아온다 (JSON이 아니라 octet-stream)
+export async function getSnapshotState(
+  documentId: string,
+  snapshotId: string,
+): Promise<Uint8Array> {
+  const res = await fetch(
+    `${API_URL}/api/documents/${documentId}/snapshots/${snapshotId}/state`,
+  );
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return new Uint8Array(await res.arrayBuffer());
+}

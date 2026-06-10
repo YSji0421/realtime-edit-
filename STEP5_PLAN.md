@@ -1,5 +1,22 @@
 # Step 5 — 스냅샷 저장 기능 구현 계획 (보강판)
 
+## 사전 해결 완료 (검토 이슈 1~4) — 2026-06-10
+
+착수 전 발견된 4개 이슈를 먼저 해결했다. 아래 항목은 **이미 코드/문서에 반영됨**.
+
+| # | 이슈 | 해결 |
+|---|------|------|
+| 1 | `mongo.ts` 에 `ObjectId` import 누락 | `import { ..., ObjectId } from "mongodb"` 추가 + `SnapshotDoc`/`getSnapshotsCollection`/`snapshots` 인덱스 구현 완료 ([mongo.ts](backend/src/db/mongo.ts)) |
+| 2 | `documentId` 타입(string vs ObjectId) 비일관 | **string 으로 통일** 확정. `SnapshotDoc` 주석 + [PROGRESS_REPORT.md](PROGRESS_REPORT.md) ERD 정정 |
+| 3 | POST 스냅샷이 메모리에 열린 문서만 가능(404) | `snapshotService.loadLatestState()` 로 **Mongo `latestState` 폴백** 구현 → 편집기를 안 연 문서도 스냅샷 가능. `saveSnapshot` 을 **state 기반**으로 분리 |
+| 4 | y-websocket 버전 불일치 + `docs` 키 의존 | 소스로 검증: [utils.cjs:257](backend/node_modules/y-websocket/bin/utils.cjs#L257) `docName=(req.url||'').slice(1).split('?')[0]`, [utils.cjs:68](backend/node_modules/y-websocket/bin/utils.cjs#L68) `exports.docs` → 키 = `documentId` **일치 확인**. 추가로 #3 폴백이 키 어긋남 안전망 역할 |
+
+> 결과: `backend/` 가 `tsc --noEmit` 통과. `snapshotService.ts` 완성, 데이터 계층 준비됨.
+> **남은 Step 5 작업**: 자동 트리거(작업 1·4), 라우트(작업 5·6), 프론트(작업 7·8).
+> 아래 본문 중 작업 3·5.3 은 위 해결에 맞춰 갱신됨.
+
+---
+
 ## 목표
 DocFlow에 **특정 시점의 Y.Doc 상태를 별도 보관하는 스냅샷 기능**을 추가한다.
 현재 `persistence.ts`는 `documents.latestState` 한 필드만 덮어쓰지만, 이번 단계에서는 시점별 상태를 `snapshots` 컬렉션에 누적 저장한다.
@@ -104,26 +121,33 @@ export interface SnapshotFull extends SnapshotMeta {
 }
 ```
 
-### 3.3 `saveSnapshot`
+### 3.3 `saveSnapshot` (✅ 구현됨 — state 기반으로 변경)
+> 이슈 #3 해결로 **Y.Doc 이 아닌 state 바이트열**을 받도록 시그니처를 분리했다.
+> 자동 트리거는 라이브 ydoc 을 `encodeState(ydoc)` 로 인코딩해 넘기고, 수동 트리거는
+> 메모리에 없으면 `loadLatestState()` 폴백 결과를 넘긴다.
 ```ts
-saveSnapshot(
-  docName: string,
-  ydoc: Y.Doc,
+export function encodeState(ydoc: YDoc): Uint8Array            // Y.encodeStateAsUpdate 래퍼
+export function loadLatestState(documentId: string): Promise<Uint8Array | null>  // #3 폴백
+export function saveSnapshot(
+  documentId: string,
+  state: Uint8Array,
   triggeredBy: "manual" | "auto",
   label?: string,
 ): Promise<string>
 ```
 
 구현 요건:
-1. `ObjectId.isValid(docName)` 검사 — invalid면 즉시 throw
-2. `Y.encodeStateAsUpdate(ydoc)` → `Buffer.from(state)` 로 변환
+1. `ObjectId.isValid(documentId)` 검사 — invalid면 즉시 throw
+2. 인코딩은 호출부 책임: 자동=`encodeState(ydoc)`, 수동=`loadLatestState()`. `saveSnapshot` 내부에선 받은 `state` 를 `Buffer.from(state)` 로만 변환
 3. `getSnapshotsCollection().insertOne({ documentId, label: label ?? null, triggeredBy, createdAt: new Date(), state: Buffer })`
-4. **Retention (race-safe)**: 51개 이상이면 가장 오래된 것부터 51개째 이후를 모두 삭제
+4. **Retention (race-safe)**: 최신 50개만 남기고 오래된 초과분 삭제.
+   ⚠ 정렬은 **내림차순(`createdAt: -1`)** 이어야 한다. 오름차순으로 하면 skip이 오래된 50개를
+   건너뛰어 *최신* 항목이 삭제 대상이 되어, 50개 초과 시 방금 저장한 스냅샷이 즉시 지워진다.
    ```ts
    const overflow = await col
      .find({ documentId }, { projection: { _id: 1 } })
-     .sort({ createdAt: 1 })
-     .skip(50)
+     .sort({ createdAt: -1, _id: -1 })   // 최신 우선 + 동률 결정적
+     .skip(50)                            // 최신 50개 유지, 나머지(오래된 것) 삭제
      .toArray();
    if (overflow.length > 0) {
      await col.deleteMany({ _id: { $in: overflow.map((d) => d._id) } });
@@ -165,7 +189,7 @@ getSnapshotById(snapshotId: string): Promise<SnapshotFull | null>
 
 ### 4.1 파일 상단에 추가
 ```ts
-import { saveSnapshot } from "./snapshotService.js";
+import { saveSnapshot, encodeState } from "./snapshotService.js";
 import { env } from "../config/env.js";
 
 const updateCounters = new Map<string, number>();
@@ -179,7 +203,7 @@ ydoc.on("update", () => {
   const next = (updateCounters.get(docName) ?? 0) + 1;
   updateCounters.set(docName, next);
   if (next % env.SNAPSHOT_INTERVAL === 0) {
-    saveSnapshot(docName, ydoc, "auto").catch((err) =>
+    saveSnapshot(docName, encodeState(ydoc), "auto").catch((err) =>
       console.error("[snapshot] auto save failed:", err),
     );
   }
@@ -200,9 +224,13 @@ updateCounters.delete(docName);
 
 Express Router로 4개 엔드포인트. 모든 `:id`, `:snapshotId`는 `ObjectId.isValid`로 가드.
 
-### 5.1 docs Map import (createRequire 사용)
+### 5.1 docs Map import (createRequire 사용) + 서비스 import
 ```ts
 import { createRequire } from "node:module";
+import { ObjectId } from "mongodb";
+import {
+  saveSnapshot, encodeState, loadLatestState, listSnapshots, getSnapshotById,
+} from "../yjs/snapshotService.js";
 const require = createRequire(import.meta.url);
 const { docs } = require("y-websocket/bin/utils") as {
   docs: Map<string, { name: string } & import("yjs").Doc>;
@@ -214,7 +242,7 @@ const { docs } = require("y-websocket/bin/utils") as {
 | 메서드 | 경로 | 동작 |
 |--------|------|------|
 | GET | `/documents/:id/snapshots` | `listSnapshots(id)` |
-| POST | `/documents/:id/snapshots` | 메모리 Y.Doc 조회 후 `saveSnapshot('manual', label)` |
+| POST | `/documents/:id/snapshots` | 메모리 ydoc 있으면 `encodeState`, 없으면 `loadLatestState` 폴백 → `saveSnapshot(id, state, 'manual', label)` |
 | GET | `/documents/:id/snapshots/:snapshotId` | 메타만 (state 제외) |
 | DELETE | `/documents/:id/snapshots/:snapshotId` | 단건 삭제 |
 
@@ -228,13 +256,15 @@ router.post("/documents/:id/snapshots", async (req, res) => {
   const label =
     typeof req.body?.label === "string" ? req.body.label : undefined;
 
+  // 이슈 #3 해결: 메모리에 있으면 라이브 ydoc, 없으면 Mongo latestState 폴백
   const ydoc = docs.get(req.params.id);
-  if (!ydoc) {
-    res.status(404).json({ error: "document not loaded in memory" });
+  const state = ydoc ? encodeState(ydoc) : await loadLatestState(req.params.id);
+  if (!state) {
+    res.status(404).json({ error: "no content to snapshot" });
     return;
   }
   try {
-    const snapshotId = await saveSnapshot(req.params.id, ydoc, "manual", label);
+    const snapshotId = await saveSnapshot(req.params.id, state, "manual", label);
     res.status(201).json({ snapshotId });
   } catch (err) {
     console.error("[snapshot] manual save failed:", err);
@@ -374,7 +404,9 @@ toolbar 기존 4개 버튼(Bold/Italic/List/Code) 우측에 `Separator` 후 두 
 10. 모든 클라이언트 탭 닫은 후 다시 열기 → MongoDB `latestState`로부터 정상 복원 (기존 영속화 동작 유지)
 
 ### 9.3 엣지 케이스
-11. POST 스냅샷을 메모리에 안 올라온 문서로 호출 → 404 (현재 어떤 클라이언트도 연결 안 됨)
+11. POST 스냅샷을 메모리에 안 올라온 문서로 호출 (#3 폴백):
+    - `latestState` 가 있으면 → **201** (Mongo 영속 state 로 스냅샷 생성)
+    - 한 번도 편집된 적 없어 `latestState` 가 없으면 → **404** `{error:"no content to snapshot"}`
 12. `:id`나 `:snapshotId`에 잘못된 ObjectId 문자열 → 400
 13. 자동 스냅샷 저장 중 일시 DB 오류 → 콘솔 로그만 남고 프로세스가 죽지 않음 (`.catch` 효과)
 

@@ -133,8 +133,9 @@
 │  snapshots                    │  (Step 5 예정)
 ├ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─┤
 │ _id          ObjectId  PK     │
-│ documentId   ObjectId  FK     │
+│ documentId   string  FK       │  documents._id 의 hex 문자열
 │ label        string  nullable │
+│ triggeredBy  "manual"|"auto"  │
 │ createdAt    Date             │
 │ state        Binary           │  Y.encodeStateAsUpdate 결과
 └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─┘
@@ -160,7 +161,7 @@
 | CRDT 충돌 해결 (Yjs) | Step 2 | ✅ 완료 |
 | 커서 추적 시각화 (이름·색상) | Step 3 | ✅ 완료 |
 | 문서 목록·메타·영구 저장 (MongoDB) | Step 4 | ✅ 완료 |
-| 스냅샷 저장 | Step 5 | ⏳ 예정 |
+| 스냅샷 저장 (수동·자동·목록·삭제) | Step 5 | ✅ 완료 |
 | 스냅샷 복원 | Step 6 | ⏳ 예정 |
 | Redis 캐시 최적화 | Step 7 | ⏳ 예정 |
 | 통합 스모크 테스트 | Step 8 | ⏳ 예정 |

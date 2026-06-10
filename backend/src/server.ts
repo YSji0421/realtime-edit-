@@ -7,6 +7,7 @@ import { env } from "./config/env.js";
 import { connectMongo } from "./db/mongo.js";
 import { persistence } from "./yjs/persistence.js";
 import documentsRouter from "./routes/documents.js";
+import snapshotsRouter from "./routes/snapshots.js";
 
 const require = createRequire(import.meta.url);
 const { setupWSConnection, setPersistence } = require("y-websocket/bin/utils");
@@ -24,6 +25,7 @@ async function main() {
   });
 
   app.use("/api/documents", documentsRouter);
+  app.use("/api", snapshotsRouter);
 
   const server = createServer(app);
   const wss = new WebSocketServer({ noServer: true });
